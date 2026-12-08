@@ -2,7 +2,7 @@
   "name": "@ritualdev-lab/mcp-monetize",
   "version": "0.1.3",
   "mcpName": "io.github.RitualDev-Lab/mcp-monetize",
-  "description": "Drop-in billing & paywall middleware for Model Context Protocol (MCP) servers with Dodo Payments & Stripe support",
+  "description": "Billing, paywall & capability-token middleware for MCP servers (Dodo Payments, Stripe, FastMCP).",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
@@ -25,11 +25,16 @@
   "keywords": [
     "mcp",
     "model-context-protocol",
+    "mcp-monetization",
     "monetization",
     "billing",
     "stripe",
     "dodo-payments",
     "paywall",
+    "paseto",
+    "rate-limiting",
+    "usage-metering",
+    "fastmcp",
     "ai-agents",
     "claude-desktop",
     "cursor"
