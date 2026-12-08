@@ -32,7 +32,7 @@ pnpm dlx @ritualdev-lab/mcp-monetize token issue usr_91 --scope "search,exec" --
 
 ---
 
-## ⚡ The Problem
+## ✨ Features & The Problem mcp-monetize Solves
 
 Developers are publishing thousands of Model Context Protocol (MCP) servers for Claude Desktop, Cursor, and Windsurf. But until now:
 - There was **no standard way to charge users** per tool invocation or per month.
@@ -40,7 +40,7 @@ Developers are publishing thousands of Model Context Protocol (MCP) servers for 
 
 `mcp-monetize` solves this by giving MCP server creators an effortless 3-line drop-in middleware that manages quotas, verifies credits, and returns interactive payment links directly inside the agent chat when quotas run out.
 
-### `mcp-monetize` vs. `mcp-builder-kit`
+## ⚖️ Comparison: `mcp-monetize` vs. `mcp-builder-kit`
 
 | Package | Role | When to Use |
 | :--- | :--- | :--- |
