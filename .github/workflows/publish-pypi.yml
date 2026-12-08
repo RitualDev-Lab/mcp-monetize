@@ -34,6 +34,9 @@ jobs:
         run: |
           cd sdks/python
           python -m build
+          python -m venv /tmp/monetize-py-verify
+          /tmp/monetize-py-verify/bin/pip install dist/*.whl
+          /tmp/monetize-py-verify/bin/python -c "import mcp_monetize; print('Verified clean-venv mcp_monetize:', getattr(mcp_monetize, '__version__', 'ok'))"
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
