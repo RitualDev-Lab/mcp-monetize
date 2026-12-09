@@ -13,7 +13,10 @@
 ## Quickstart with FastMCP
 
 ```bash
+# Project library install:
 pip install mcp-monetize
+# Or zero-install Node CLI token management:
+npx -y @ritualdev-lab/mcp-monetize token issue usr_91 --scope "deep_analysis"
 ```
 
 ```python
