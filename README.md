@@ -11,9 +11,13 @@
 
 ### Zero-Friction 30-Second Quickstart (Issue & Verify PASETO v4 Capability Tokens)
 
+- **Supported Runtimes & Platforms:** Node.js `>= 20.0.0` (`@ritualdev-lab/mcp-monetize`) and Python `>= 3.10` (`mcp-monetize`) on Linux, macOS, and Windows.
+- **Run vs Install:** Mint/inspect tokens without installing via `npx -y @ritualdev-lab/mcp-monetize ...`, or install as a project dependency (`npm install @ritualdev-lab/mcp-monetize` / `pip install mcp-monetize`).
+
 ```bash
-npx -y @ritualdev-lab/mcp-monetize init
-pnpm dlx @ritualdev-lab/mcp-monetize token issue usr_91 --scope "search,exec" --balance 100
+npx -y @ritualdev-lab/mcp-monetize token issue usr_91 --scope "search,exec" --balance 100
+# Expected output: v4.local.<paseto-capability-token> (scope: search,exec | balance: 100)
+# Minimal env config: DODO_PAYMENTS_API_KEY=...  PASETO_SECRET_KEY=...
 ```
 
 <p align="center">
