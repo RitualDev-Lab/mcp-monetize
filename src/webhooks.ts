@@ -44,6 +44,61 @@ export class PaymentWebhookHandler {
     this.processedEvents.add(eventId);
   }
 
+  /** Release a replay slot after a non-fulfilled outcome (Phase 8 retry). */
+  private forgetEvent(eventKey: string): void {
+    this.processedEvents.delete(eventKey);
+  }
+
+  /**
+   * Credit a customer, or report "no-user" when the store has no record.
+   * Stores whose getUser() auto-creates users (MemoryTokenStore) always
+   * succeed; stores with explicit user records (Redis/SQLite adapters)
+   * return null for unknown customers — the caller then releases the
+   * replay slot so a corrected redelivery can fulfill.
+   */
+  private async creditCustomer(customerId: string, credits: number): Promise<"ok" | "no-user"> {
+    if (typeof (this.config.store as any).addPaidCredits === "function") {
+      const existing = await Promise.resolve((this.config.store as any).getUser?.(customerId));
+      if (existing === null || existing === undefined) {
+        // getUser may auto-create; only adapters that return null block.
+        const probe = await Promise.resolve(
+          (this.config.store as any).peekUser?.(customerId) ?? existing,
+        );
+        if (probe === null || probe === undefined) return "no-user";
+      }
+      await Promise.resolve((this.config.store as any).addPaidCredits(customerId, credits));
+      return "ok";
+    }
+    const user = await Promise.resolve(this.config.store.getUser(customerId));
+    if (!user) return "no-user";
+    user.paidCredits += credits;
+    await Promise.resolve(this.config.store.saveUser(user));
+    return "ok";
+  }
+
+  private async activateSubscription(
+    customerId: string,
+    expiresAt: string,
+  ): Promise<"ok" | "no-user"> {
+    if (typeof (this.config.store as any).setSubscription === "function") {
+      const existing = await Promise.resolve((this.config.store as any).getUser?.(customerId));
+      if (existing === null || existing === undefined) {
+        const probe = await Promise.resolve(
+          (this.config.store as any).peekUser?.(customerId) ?? existing,
+        );
+        if (probe === null || probe === undefined) return "no-user";
+      }
+      await Promise.resolve((this.config.store as any).setSubscription(customerId, true, expiresAt));
+      return "ok";
+    }
+    const user = await Promise.resolve(this.config.store.getUser(customerId));
+    if (!user) return "no-user";
+    user.isSubscriber = true;
+    user.subscriptionExpiresAt = expiresAt;
+    await Promise.resolve(this.config.store.saveUser(user));
+    return "ok";
+  }
+
   /**
    * Process Dodo Payments incoming webhook payload with HMAC-SHA256 signature verification.
    * Fails closed: refuses unsigned or unauthenticated requests.
@@ -95,8 +150,9 @@ export class PaymentWebhookHandler {
 
     // 2. Replay protection by event ID
     const eventId = payload.id || payload.event_id || data.payment_id || data.subscription_id;
+    let eventKey: string | undefined;
     if (eventId) {
-      const eventKey = `dodo_${eventId}`;
+      eventKey = `dodo_${eventId}`;
       if (this.processedEvents.has(eventKey)) {
         return {
           success: false,
@@ -113,17 +169,41 @@ export class PaymentWebhookHandler {
       data.metadata?.userId ||
       "default_client";
 
-    // 3. Fulfill one-time credit top-up
-    if (eventType === "payment.succeeded") {
-      const creditsToAdd = Number(data.metadata?.credits) || 1000;
-      if (typeof (this.config.store as any).addPaidCredits === "function") {
-        await Promise.resolve((this.config.store as any).addPaidCredits(customerId, creditsToAdd));
+    // Phase 8: cancellation/expiry/failed-renewal revokes subscriber
+    // access (parity with ritualdev-web Phase 3). Paid credits remain.
+    if (
+      eventType === "subscription.cancelled" ||
+      eventType === "subscription.canceled" ||
+      eventType === "subscription.expired" ||
+      eventType === "subscription.paused" ||
+      eventType === "payment.failed"
+    ) {
+      if (typeof (this.config.store as any).setSubscription === "function") {
+        await Promise.resolve((this.config.store as any).setSubscription(customerId, false));
       } else {
         const user = await Promise.resolve(this.config.store.getUser(customerId));
         if (user) {
-          user.paidCredits += creditsToAdd;
+          user.isSubscriber = false;
           await Promise.resolve(this.config.store.saveUser(user));
         }
+      }
+      return { success: true, event: eventType, customerId };
+    }
+
+    // 3. Fulfill one-time credit top-up
+    if (eventType === "payment.succeeded") {
+      const creditsToAdd = Number(data.metadata?.credits) || 1000;
+      const fulfillment = await this.creditCustomer(customerId, creditsToAdd);
+      if (fulfillment === "no-user") {
+        // Unknown customer: release the replay slot so a corrected
+        // redelivery (with proper customer metadata) can still fulfill.
+        if (eventKey) this.forgetEvent(eventKey);
+        return {
+          success: false,
+          event: eventType,
+          customerId,
+          error: `Unknown customer '${customerId}': no user record to credit (replay slot released for corrected redelivery)`,
+        };
       }
 
       // Capability token issuance upon successful payment
@@ -149,15 +229,15 @@ export class PaymentWebhookHandler {
     // 4. Fulfill recurring subscription activation
     if (eventType === "subscription.active" || eventType === "subscription.renewed") {
       const expiresAt = data.next_billing_date || new Date(Date.now() + 31 * 86400000).toISOString();
-      if (typeof (this.config.store as any).setSubscription === "function") {
-        await Promise.resolve((this.config.store as any).setSubscription(customerId, true, expiresAt));
-      } else {
-        const user = await Promise.resolve(this.config.store.getUser(customerId));
-        if (user) {
-          user.isSubscriber = true;
-          user.subscriptionExpiresAt = expiresAt;
-          await Promise.resolve(this.config.store.saveUser(user));
-        }
+      const activation = await this.activateSubscription(customerId, expiresAt);
+      if (activation === "no-user") {
+        if (eventKey) this.forgetEvent(eventKey);
+        return {
+          success: false,
+          event: eventType,
+          customerId,
+          error: `Unknown customer '${customerId}': no user record to activate (replay slot released for corrected redelivery)`,
+        };
       }
 
       let issuedCapabilityToken: string | undefined;
@@ -273,8 +353,16 @@ export class PaymentWebhookHandler {
 
     if (eventType === "checkout.session.completed") {
       const creditsToAdd = Number(data.metadata?.credits) || 1000;
-      if (typeof (this.config.store as any).addPaidCredits === "function") {
-        await Promise.resolve((this.config.store as any).addPaidCredits(customerId, creditsToAdd));
+      const fulfillment = await this.creditCustomer(customerId, creditsToAdd);
+      if (fulfillment === "no-user") {
+        const key = payload.id ? `stripe_${payload.id}` : undefined;
+        if (key) this.forgetEvent(key);
+        return {
+          success: false,
+          event: eventType,
+          customerId,
+          error: `Unknown customer '${customerId}': no user record to credit (replay slot released for corrected redelivery)`,
+        };
       }
 
       let issuedCapabilityToken: string | undefined;
@@ -299,6 +387,29 @@ export class PaymentWebhookHandler {
     if (eventType === "customer.subscription.created" || eventType === "customer.subscription.updated") {
       if (typeof (this.config.store as any).setSubscription === "function") {
         await Promise.resolve((this.config.store as any).setSubscription(customerId, true));
+      } else {
+        const user = await Promise.resolve(this.config.store.getUser(customerId));
+        if (user) {
+          user.isSubscriber = true;
+          await Promise.resolve(this.config.store.saveUser(user));
+        }
+      }
+      return { success: true, event: eventType, customerId };
+    }
+
+    // Phase 8: Stripe cancellation/deletion revokes subscriber access.
+    if (
+      eventType === "customer.subscription.deleted" ||
+      eventType === "invoice.payment_failed"
+    ) {
+      if (typeof (this.config.store as any).setSubscription === "function") {
+        await Promise.resolve((this.config.store as any).setSubscription(customerId, false));
+      } else {
+        const user = await Promise.resolve(this.config.store.getUser(customerId));
+        if (user) {
+          user.isSubscriber = false;
+          await Promise.resolve(this.config.store.saveUser(user));
+        }
       }
       return { success: true, event: eventType, customerId };
     }

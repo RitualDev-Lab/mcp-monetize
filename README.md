@@ -260,3 +260,7 @@ If you find this project valuable, consider supporting our open-source developme
 - [Security Policy](SECURITY.md)
 - [Accessibility Statement](ACCESSIBILITY.md)
 - [License](LICENSE)
+
+### Rev-share clearinghouse persistence & fees
+
+EdgeBillingClearinghouse accepts { platformFeePercentage, filePath }: the fee defaults to 3.5% (min 1 credit per debit), and ilePath makes balances, creator payouts, and the transaction ledger durable across restarts (atomic tmp+rename JSON writes, 0600). Use getCreatorPayoutReport(wallet) / listCreatorPayouts() for payout statements. In-memory mode (no ilePath) remains available for tests/edge runtimes.
