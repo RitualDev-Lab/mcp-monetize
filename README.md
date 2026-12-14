@@ -3,7 +3,7 @@
 > **Drop-in billing, credit tracking, and paywall middleware for Model Context Protocol (MCP) servers.**  
 > Monetize your AI agent tools in 3 lines of code with [Dodo Payments](https://dodopayments.com) & Stripe.
 
-[![npm version](https://img.shields.io/badge/npm-v0.1.4-blue.svg)](https://www.npmjs.com/package/@ritualdev-lab/mcp-monetize)
+[![npm version](https://img.shields.io/badge/npm-v0.1.5-blue.svg)](https://www.npmjs.com/package/@ritualdev-lab/mcp-monetize)
 [![PyPI version](https://img.shields.io/badge/PyPI-v0.1.3-blue.svg)](https://pypi.org/project/mcp-monetize/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![MCP Compatible](https://img.shields.io/badge/MCP-1.0%2B-purple.svg)](https://modelcontextprotocol.io)
@@ -20,7 +20,7 @@ npx -y @ritualdev-lab/mcp-monetize demo
 **Expected output:**
 
 ```text
-mcp-monetize v0.1.4 — Zero-Config PASETO v4 Demo
+mcp-monetize v0.1.5 — Zero-Config PASETO v4 Demo
 Ephemeral 32-byte secret generated in memory (zero config, never persisted).
 
 Issued Token : v4.local.<base64url-payload>.<hmac-sha256>
