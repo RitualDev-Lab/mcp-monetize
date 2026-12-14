@@ -50,7 +50,7 @@
   },
   "homepage": "https://ritualdev.in/mcp-builder",
   "devDependencies": {
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.11",
     "tsx": "^4.23.15",
     "typescript": "^5.6.0"
   }
