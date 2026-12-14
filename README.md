@@ -3,22 +3,43 @@
 > **Drop-in billing, credit tracking, and paywall middleware for Model Context Protocol (MCP) servers.**  
 > Monetize your AI agent tools in 3 lines of code with [Dodo Payments](https://dodopayments.com) & Stripe.
 
-[![npm version](https://img.shields.io/badge/npm-v0.1.3-blue.svg)](https://www.npmjs.com/package/@ritualdev-lab/mcp-monetize)
+[![npm version](https://img.shields.io/badge/npm-v0.1.4-blue.svg)](https://www.npmjs.com/package/@ritualdev-lab/mcp-monetize)
 [![PyPI version](https://img.shields.io/badge/PyPI-v0.1.3-blue.svg)](https://pypi.org/project/mcp-monetize/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![MCP Compatible](https://img.shields.io/badge/MCP-1.0%2B-purple.svg)](https://modelcontextprotocol.io)
 [![Launch on MCPShelf](https://img.shields.io/badge/Promote-MCPShelf_Boost-f59e0b.svg)](https://mcp.ritualdev.in/boost.html)
 
-### Zero-Friction 30-Second Quickstart (Issue & Verify PASETO v4 Capability Tokens)
+### Zero-Config 5-Second Demo (PASETO v4 Roundtrip & Paywall Snippet)
 
-- **Supported Runtimes & Platforms:** Node.js `>= 20.0.0` (`@ritualdev-lab/mcp-monetize`) and Python `>= 3.10` (`mcp-monetize`) on Linux, macOS, and Windows.
-- **Run vs Install:** Mint/inspect tokens without installing via `npx -y @ritualdev-lab/mcp-monetize ...`, or install as a project dependency (`npm install @ritualdev-lab/mcp-monetize` / `pip install mcp-monetize`).
+Try it immediately with zero config, no `.env`, and no static secrets:
 
 ```bash
-npx -y @ritualdev-lab/mcp-monetize token issue usr_91 --scope "search,exec" --balance 100
-# Expected output: v4.local.<paseto-capability-token> (scope: search,exec | balance: 100)
-# Minimal env config: DODO_PAYMENTS_API_KEY=...  PASETO_SECRET_KEY=...
+npx -y @ritualdev-lab/mcp-monetize demo
 ```
+
+**Expected output:**
+
+```text
+mcp-monetize v0.1.4 — Zero-Config PASETO v4 Demo
+Ephemeral 32-byte secret generated in memory (zero config, never persisted).
+
+Issued Token : v4.local.<base64url-payload>.<hmac-sha256>
+Verification : VALID | Subject: usr_demo_91 | Scopes: [tool:query_stock_valuation, tool:exec] | Balance: 100 credits
+Timing       : issue ~0.07ms + verify ~0.08ms = ~0.15ms
+
+--- Shareable Markdown Paywall Snippet ---
+🔒 **Usage Limit Reached for `query_stock_valuation`**
+...
+Next step: Initialize a local .env and 32-byte secret key:
+  npx -y @ritualdev-lab/mcp-monetize init
+```
+
+- **Machine-readable / shareable formats:** `npx -y @ritualdev-lab/mcp-monetize demo --json` or `demo --markdown`
+- **Runtime & env diagnostics:** `npx -y @ritualdev-lab/mcp-monetize doctor`
+- **Install & Run Options (`Node.js >= 20.0.0`, `Python >= 3.10` on Linux, macOS, Windows):**
+  - **Try without installing (`npx`):** `npx -y @ritualdev-lab/mcp-monetize demo` (or `doctor`, `init`, `token issue`)
+  - **Global CLI (`npm install -g`):** `npm install -g @ritualdev-lab/mcp-monetize` then run `mcp-monetize ...`
+  - **Project SDK / Library:** `npm install @ritualdev-lab/mcp-monetize` (TypeScript/Node.js) or `pip install mcp-monetize` (Python)
 
 <p align="center">
   <img src="assets/demo.gif" alt="mcp-monetize Live Terminal Demo" width="820" />
