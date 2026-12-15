@@ -10,6 +10,10 @@ on:
 
 permissions: read-all
 
+concurrency:
+  group: publish-npm-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   publish-npm:
     name: Build & Publish to npm
@@ -40,4 +44,11 @@ jobs:
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public --provenance
+        run: |
+          PKG=$(node -p "require('./package.json').name")
+          VER=$(node -p "require('./package.json').version")
+          if npm view "${PKG}@${VER}" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "${PKG}@${VER} already published on npm; skipping."
+          else
+            npm publish --access public --provenance
+          fi
