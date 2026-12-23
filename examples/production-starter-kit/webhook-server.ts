@@ -9,6 +9,7 @@ import * as http from "node:http";
 import { PaymentWebhookHandler } from "../../src/webhooks.js";
 import { SqliteTokenStore } from "../../src/adapters/sqlite.js";
 import { McpCapabilityTokenManager } from "../../src/capability.js";
+import { isCapabilityLedgerStore } from "../../src/store.js";
 import type { TokenStore } from "../../src/types.js";
 
 const PORT = Number(process.env.WEBHOOK_PORT || 4001);
@@ -25,7 +26,16 @@ export function createWebhookServer(options?: {
   stripeSecret?: string;
 }) {
   const store = options?.store || new SqliteTokenStore(SQLITE_PATH, 5);
-  const capabilityManager = new McpCapabilityTokenManager(CAPABILITY_SECRET);
+  const ledgerStore =
+    typeof (store as any).getLedgerStore === "function"
+      ? (store as any).getLedgerStore()
+      : isCapabilityLedgerStore(store)
+        ? store
+        : undefined;
+  const capabilityManager = new McpCapabilityTokenManager(
+    CAPABILITY_SECRET,
+    ledgerStore ? { ledgerStore } : undefined
+  );
 
   const webhookHandler = new PaymentWebhookHandler({
     store,

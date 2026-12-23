@@ -209,12 +209,16 @@ export class PaymentWebhookHandler {
       // Capability token issuance upon successful payment
       let issuedCapabilityToken: string | undefined;
       if (this.capabilityManager) {
-        issuedCapabilityToken = this.capabilityManager.issueToken({
+        const tokenParams = {
           subject: customerId,
           scopes: data.metadata?.scopes ? String(data.metadata.scopes).split(",") : ["tool:all"],
           creditsRemaining: creditsToAdd,
           expiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
-        });
+        };
+        issuedCapabilityToken =
+          typeof (this.capabilityManager as any).issueTokenAsync === "function"
+            ? await (this.capabilityManager as any).issueTokenAsync(tokenParams)
+            : this.capabilityManager.issueToken(tokenParams);
       }
 
       return {
@@ -242,11 +246,15 @@ export class PaymentWebhookHandler {
 
       let issuedCapabilityToken: string | undefined;
       if (this.capabilityManager) {
-        issuedCapabilityToken = this.capabilityManager.issueToken({
+        const tokenParams = {
           subject: customerId,
           scopes: ["tool:all", "tier:subscriber"],
           expiresAt,
-        });
+        };
+        issuedCapabilityToken =
+          typeof (this.capabilityManager as any).issueTokenAsync === "function"
+            ? await (this.capabilityManager as any).issueTokenAsync(tokenParams)
+            : this.capabilityManager.issueToken(tokenParams);
       }
 
       return {
@@ -367,12 +375,16 @@ export class PaymentWebhookHandler {
 
       let issuedCapabilityToken: string | undefined;
       if (this.capabilityManager) {
-        issuedCapabilityToken = this.capabilityManager.issueToken({
+        const tokenParams = {
           subject: customerId,
           scopes: ["tool:all"],
           creditsRemaining: creditsToAdd,
           expiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
-        });
+        };
+        issuedCapabilityToken =
+          typeof (this.capabilityManager as any).issueTokenAsync === "function"
+            ? await (this.capabilityManager as any).issueTokenAsync(tokenParams)
+            : this.capabilityManager.issueToken(tokenParams);
       }
 
       return {

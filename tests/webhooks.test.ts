@@ -7,7 +7,9 @@ import { McpCapabilityTokenManager } from "../src/capability.js";
 
 test("PaymentWebhookHandler verifies Dodo HMAC signature and fulfills capability tokens", async () => {
   const store = new MemoryTokenStore(0);
-  const capabilityManager = new McpCapabilityTokenManager("shared_secret_32bytes_enterprise_key");
+  const capabilityManager = new McpCapabilityTokenManager("shared_secret_32bytes_enterprise_key", {
+    inMemory: true,
+  });
   const dodoSecret = "whsec_dodo_enterprise_secret_2026";
 
   const handler = new PaymentWebhookHandler({

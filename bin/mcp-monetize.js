@@ -65,7 +65,7 @@ if (command === 'demo') {
   }
 
   const ephemeralSecret = crypto.randomBytes(32).toString('hex');
-  const demoManager = new (McpCapabilityTokenManager || PasetoCapabilityManager)(ephemeralSecret);
+  const demoManager = new (McpCapabilityTokenManager || PasetoCapabilityManager)(ephemeralSecret, { inMemory: true });
   const demoExpiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
 
   // Warm up V8/crypto path so measured roundtrip reflects steady-state verification speed
@@ -191,7 +191,7 @@ if (command === 'doctor') {
   let pasetoDetail = '';
   try {
     const probeSecret = crypto.randomBytes(32).toString('hex');
-    const probeManager = new (McpCapabilityTokenManager || PasetoCapabilityManager)(probeSecret);
+    const probeManager = new (McpCapabilityTokenManager || PasetoCapabilityManager)(probeSecret, { inMemory: true });
     const probeToken = probeManager.issueToken({
       subject: 'doctor_probe',
       scopes: ['tool:doctor'],
