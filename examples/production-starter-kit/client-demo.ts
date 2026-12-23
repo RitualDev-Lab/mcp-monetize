@@ -28,18 +28,18 @@ async function runDemo() {
 
   console.log(`👤 User: ${userId} (Allocated: 3 complimentary free-tier reports)\n`);
 
-  // Step 1: Free Tier Calls
+  // Step 1: Free Tier Calls (authenticated via server-side transport auth context)
   for (let i = 0; i < 3; i++) {
     const ticker = tickerSymbols[i];
     console.log(`--- [Call #${i + 1}] Requesting Financial Analysis for ${ticker} ---`);
-    const res = await server.dispatchToolCall("financial_report", { ticker, userId });
+    const res = await server.dispatchToolCall("financial_report", { ticker }, { auth: { userId } });
     console.log(res.content[0].text);
     console.log();
   }
 
   // Step 2: Quota Exhausted Call (Paywall Trigger)
   console.log(`--- [Call #4] Requesting Financial Analysis for ${tickerSymbols[3]} (Quota Exhausted) ---`);
-  const paywallRes = await server.dispatchToolCall("financial_report", { ticker: tickerSymbols[3], userId });
+  const paywallRes = await server.dispatchToolCall("financial_report", { ticker: tickerSymbols[3] }, { auth: { userId } });
   console.log(paywallRes.content[0].text);
   console.log();
 
@@ -77,7 +77,7 @@ async function runDemo() {
 
   // Step 4: Resume Execution with Paid Credits
   console.log(`--- [Call #5] Requesting Financial Analysis for ${tickerSymbols[3]} (With Paid Credits) ---`);
-  const paidRes = await server.dispatchToolCall("financial_report", { ticker: tickerSymbols[3], userId });
+  const paidRes = await server.dispatchToolCall("financial_report", { ticker: tickerSymbols[3] }, { auth: { userId } });
   console.log(paidRes.content[0].text);
 
   const status = server.store.getUser(userId);

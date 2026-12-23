@@ -1,4 +1,10 @@
 import crypto from "node:crypto";
+import type { CapabilityLedgerStore, CapabilitySpendResult } from "./types.js";
+import {
+  JsonFileCapabilityLedgerStore,
+  MemoryCapabilityLedgerStore,
+  resolveDefaultLedgerPath,
+} from "./store.js";
 
 export interface CapabilityTokenPayload {
   tokenId: string;
@@ -18,17 +24,29 @@ export interface CapabilityVerificationResult {
   error?: string;
 }
 
+export interface McpCapabilityTokenManagerOptions {
+  /** Durable capability ledger store (SQLite, Redis, JSON file, or custom) */
+  ledgerStore?: CapabilityLedgerStore;
+  /** Path to JSON ledger file when ledgerStore is not explicitly provided */
+  persistPath?: string;
+  /** Opt into process-local in-memory ledger (for ephemeral demos/tests only) */
+  inMemory?: boolean;
+}
+
+function isPromiseLike<T>(val: unknown): val is Promise<T> {
+  return typeof val === "object" && val !== null && typeof (val as Promise<T>).then === "function";
+}
+
 /**
  * High-performance, offline Cryptographic Capability Token Manager.
  * Enables client agents to present self-contained, pre-funded capability tokens
- * verified in < 0.2ms via HMAC-SHA256 authenticated tokens with server-side spend enforcement.
+ * verified in < 0.2ms via HMAC-SHA256 authenticated tokens with durable server-side spend enforcement.
  */
 export class McpCapabilityTokenManager {
-
   private secret: string;
-  private tokenBalances: Map<string, number> = new Map();
+  private ledgerStore: CapabilityLedgerStore;
 
-  constructor(secret?: string) {
+  constructor(secret?: string, options?: McpCapabilityTokenManagerOptions) {
     const configuredSecret = secret || process.env.MCP_MONETIZE_SECRET;
     if (!configuredSecret || configuredSecret.length < 16) {
       throw new Error(
@@ -36,6 +54,49 @@ export class McpCapabilityTokenManager {
       );
     }
     this.secret = configuredSecret;
+
+    if (options?.ledgerStore) {
+      this.ledgerStore = options.ledgerStore;
+    } else if (options?.inMemory) {
+      this.ledgerStore = new MemoryCapabilityLedgerStore();
+    } else if (options?.persistPath) {
+      this.ledgerStore = new JsonFileCapabilityLedgerStore(options.persistPath);
+    } else {
+      this.ledgerStore = new JsonFileCapabilityLedgerStore(resolveDefaultLedgerPath());
+    }
+  }
+
+  public getLedgerStore(): CapabilityLedgerStore {
+    return this.ledgerStore;
+  }
+
+  private buildAndSignToken(
+    payload: Omit<CapabilityTokenPayload, "tokenId" | "issuedAt" | "issuer"> & {
+      tokenId?: string;
+      issuedAt?: string;
+      issuer?: string;
+    }
+  ): { fullPayload: CapabilityTokenPayload; token: string } {
+    const fullPayload: CapabilityTokenPayload = {
+      tokenId: payload.tokenId || `cap_${crypto.randomBytes(16).toString("hex")}`,
+      issuer: payload.issuer || "ritualdev-mcp-monetize",
+      subject: payload.subject,
+      audience: payload.audience || "*",
+      scopes: payload.scopes || ["tool:all"],
+      creditsRemaining: payload.creditsRemaining,
+      expiresAt: payload.expiresAt,
+      issuedAt: payload.issuedAt || new Date().toISOString(),
+      metadata: payload.metadata,
+    };
+
+    const serialized = JSON.stringify(fullPayload);
+    const encodedPayload = Buffer.from(serialized, "utf8").toString("base64url");
+    const signature = crypto
+      .createHmac("sha256", this.secret)
+      .update(`v4.local.${encodedPayload}`)
+      .digest("base64url");
+
+    return { fullPayload, token: `v4.local.${encodedPayload}.${signature}` };
   }
 
   /**
@@ -49,57 +110,97 @@ export class McpCapabilityTokenManager {
       issuer?: string;
     }
   ): string {
-    const fullPayload: CapabilityTokenPayload = {
-      tokenId: payload.tokenId || `cap_${crypto.randomBytes(16).toString("hex")}`,
-      issuer: payload.issuer || "ritualdev-mcp-monetize",
-      subject: payload.subject,
-      audience: payload.audience || "*",
-      scopes: payload.scopes || ["tool:all"],
-      creditsRemaining: payload.creditsRemaining,
-      expiresAt: payload.expiresAt,
-      issuedAt: payload.issuedAt || new Date().toISOString(),
-      metadata: payload.metadata,
-    };
+    const { fullPayload, token } = this.buildAndSignToken(payload);
 
     if (fullPayload.creditsRemaining !== undefined) {
-      this.tokenBalances.set(fullPayload.tokenId, fullPayload.creditsRemaining);
+      const existing = this.ledgerStore.getTokenBalance(fullPayload.tokenId);
+      if (isPromiseLike(existing)) {
+        (existing as Promise<unknown>).catch(() => {});
+        throw new Error("Async CapabilityLedgerStore requires issueTokenAsync()");
+      }
+      if (existing === undefined) {
+        const setRes = this.ledgerStore.setTokenBalance(fullPayload.tokenId, fullPayload.creditsRemaining);
+        if (isPromiseLike(setRes)) {
+          (setRes as Promise<unknown>).catch(() => {});
+          throw new Error("Async CapabilityLedgerStore requires issueTokenAsync()");
+        }
+      }
     }
 
-    const serialized = JSON.stringify(fullPayload);
-    const encodedPayload = Buffer.from(serialized, "utf8").toString("base64url");
-    const signature = crypto
-      .createHmac("sha256", this.secret)
-      .update(`v4.local.${encodedPayload}`)
-      .digest("base64url");
-
-    return `v4.local.${encodedPayload}.${signature}`;
+    return token;
   }
 
   /**
-   * Atomically debits credits from a capability token ledger.
-   * Prevents replay and enforces quota limits across calls.
+   * Async variant of issueToken supporting both sync and async (e.g. Redis) ledger stores.
    */
-  spendToken(tokenId: string, initialCredits?: number, amount: number = 1): { allowed: boolean; remaining: number } {
+  async issueTokenAsync(
+    payload: Omit<CapabilityTokenPayload, "tokenId" | "issuedAt" | "issuer"> & {
+      tokenId?: string;
+      issuedAt?: string;
+      issuer?: string;
+    }
+  ): Promise<string> {
+    const { fullPayload, token } = this.buildAndSignToken(payload);
+
+    if (fullPayload.creditsRemaining !== undefined) {
+      const existing = await Promise.resolve(this.ledgerStore.getTokenBalance(fullPayload.tokenId));
+      if (existing === undefined) {
+        await Promise.resolve(this.ledgerStore.setTokenBalance(fullPayload.tokenId, fullPayload.creditsRemaining));
+      }
+    }
+
+    return token;
+  }
+
+  /**
+   * Atomically debits credits from the durable capability token ledger.
+   * Fails closed if the ledger store errors or is async-only.
+   */
+  spendToken(tokenId: string, initialCredits?: number, amount: number = 1): CapabilitySpendResult {
     if (initialCredits === undefined) {
       // Untracked / unlimited scope (e.g. active subscription)
       return { allowed: true, remaining: -1 };
     }
-
-    const current = this.tokenBalances.has(tokenId) ? this.tokenBalances.get(tokenId)! : initialCredits;
-    if (current < amount) {
-      return { allowed: false, remaining: current };
+    if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(initialCredits) || initialCredits < 0) {
+      return { allowed: false, remaining: 0 };
     }
 
-    const updated = current - amount;
-    this.tokenBalances.set(tokenId, updated);
-    return { allowed: true, remaining: updated };
+    try {
+      const result = this.ledgerStore.spendTokenCredits(tokenId, initialCredits, amount);
+      if (isPromiseLike(result)) {
+        (result as Promise<unknown>).catch(() => {});
+        return { allowed: false, remaining: 0 };
+      }
+      return result;
+    } catch {
+      return { allowed: false, remaining: 0 };
+    }
   }
 
   /**
-   * Verifies capability token integrity, validity, and scope in sub-millisecond execution.
-   * Returns generic errors without echoing internal security scopes to clients.
+   * Async variant of spendToken supporting both sync and async (e.g. Redis) ledger stores.
+   * Fails closed if the ledger store errors.
    */
-  verifyToken(token: string, requiredScope?: string): CapabilityVerificationResult {
+  async spendTokenAsync(
+    tokenId: string,
+    initialCredits?: number,
+    amount: number = 1
+  ): Promise<CapabilitySpendResult> {
+    if (initialCredits === undefined) {
+      return { allowed: true, remaining: -1 };
+    }
+    if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(initialCredits) || initialCredits < 0) {
+      return { allowed: false, remaining: 0 };
+    }
+
+    try {
+      return await Promise.resolve(this.ledgerStore.spendTokenCredits(tokenId, initialCredits, amount));
+    } catch {
+      return { allowed: false, remaining: 0 };
+    }
+  }
+
+  private verifyTokenCore(token: string, requiredScope?: string): CapabilityVerificationResult {
     if (!token || typeof token !== "string") {
       return { valid: false, error: "Empty or invalid token type" };
     }
@@ -129,18 +230,24 @@ export class McpCapabilityTokenManager {
       const jsonStr = Buffer.from(encodedPayload, "base64url").toString("utf8");
       const payload: CapabilityTokenPayload = JSON.parse(jsonStr);
 
+      if (!payload || typeof payload !== "object" || typeof payload.tokenId !== "string" || !payload.tokenId) {
+        return { valid: false, error: "Malformed capability token payload" };
+      }
+
       // 3. Expiration validation (fail without echoing payload)
-      if (new Date(payload.expiresAt).getTime() < Date.now()) {
+      const expiresMs = new Date(payload.expiresAt).getTime();
+      if (!Number.isFinite(expiresMs) || expiresMs < Date.now()) {
         return { valid: false, error: "Capability token has expired" };
       }
 
       // 4. Scope authorization check
       if (requiredScope) {
+        const scopes = Array.isArray(payload.scopes) ? payload.scopes : [];
         const hasScope =
-          payload.scopes.includes("*") ||
-          payload.scopes.includes("tool:all") ||
-          payload.scopes.includes(requiredScope) ||
-          payload.scopes.some((s) => s.endsWith(":*") && requiredScope.startsWith(s.slice(0, -1)));
+          scopes.includes("*") ||
+          scopes.includes("tool:all") ||
+          scopes.includes(requiredScope) ||
+          scopes.some((s) => typeof s === "string" && s.endsWith(":*") && requiredScope.startsWith(s.slice(0, -1)));
 
         if (!hasScope) {
           return {
@@ -150,15 +257,61 @@ export class McpCapabilityTokenManager {
         }
       }
 
-      // Check current remaining balance from spend ledger if tracked
-      if (payload.creditsRemaining !== undefined && this.tokenBalances.has(payload.tokenId)) {
-        payload.creditsRemaining = this.tokenBalances.get(payload.tokenId);
-      }
-
       return { valid: true, payload };
     } catch {
       return { valid: false, error: "Failed to decode capability token payload" };
     }
+  }
+
+  /**
+   * Verifies capability token integrity, validity, and scope in sub-millisecond execution.
+   * Returns generic errors without echoing internal security scopes to clients.
+   */
+  verifyToken(token: string, requiredScope?: string): CapabilityVerificationResult {
+    const core = this.verifyTokenCore(token, requiredScope);
+    if (!core.valid || !core.payload) {
+      return core;
+    }
+
+    if (core.payload.creditsRemaining !== undefined) {
+      try {
+        const ledgerBalance = this.ledgerStore.getTokenBalance(core.payload.tokenId);
+        if (isPromiseLike(ledgerBalance)) {
+          (ledgerBalance as Promise<unknown>).catch(() => {});
+          return { valid: false, error: "Async capability ledger requires verifyTokenAsync()" };
+        }
+        if (ledgerBalance !== undefined) {
+          core.payload.creditsRemaining = ledgerBalance;
+        }
+      } catch {
+        return { valid: false, error: "Capability ledger unavailable or corrupted" };
+      }
+    }
+
+    return core;
+  }
+
+  /**
+   * Async variant of verifyToken supporting both sync and async (e.g. Redis) ledger stores.
+   */
+  async verifyTokenAsync(token: string, requiredScope?: string): Promise<CapabilityVerificationResult> {
+    const core = this.verifyTokenCore(token, requiredScope);
+    if (!core.valid || !core.payload) {
+      return core;
+    }
+
+    if (core.payload.creditsRemaining !== undefined) {
+      try {
+        const ledgerBalance = await Promise.resolve(this.ledgerStore.getTokenBalance(core.payload.tokenId));
+        if (ledgerBalance !== undefined) {
+          core.payload.creditsRemaining = ledgerBalance;
+        }
+      } catch {
+        return { valid: false, error: "Capability ledger unavailable or corrupted" };
+      }
+    }
+
+    return core;
   }
 }
 

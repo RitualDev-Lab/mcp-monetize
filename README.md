@@ -104,7 +104,9 @@ server.tool(
       // Your Dodo Payments or Stripe payment link
       checkoutUrl: "https://checkout.dodopayments.com/buy/pdt_0NpjONGugY5QkrFDUaPva",
       priceLabel: "$5 for 1,000 queries",
-      freeTierCalls: 5 // 5 free queries for every new user
+      freeTierCalls: 5, // 5 free queries per verified user/session
+      // Derive user ID from verified transport/auth context (never trust raw args.userId)
+      getUserId: (_args, extra) => extra?.auth?.userId || extra?.sessionId || "local_agent"
     }
   )
 );
@@ -157,8 +159,14 @@ Once the user completes payment via UPI, Credit Card, or Apple Pay, their webhoo
 | `freeTierCalls` | `number` | `5` | Number of free calls given to each new user before paywall triggers. |
 | `priceLabel` | `string` | `"$0.05 / call"` | Pricing description displayed inside the paywall message. |
 | `provider` | `"dodo" \| "stripe" \| "custom"` | `"dodo"` | Payment provider tag. |
-| `store` | `TokenStore` | `MemoryTokenStore` | Storage engine (`MemoryTokenStore` or `JsonFileTokenStore`). |
-| `getUserId` | `(args, extra) => string` | Automatic | Custom function to extract workspace or user ID. |
+| `store` | `TokenStore` | `MemoryTokenStore` | Storage engine (`MemoryTokenStore`, `JsonFileTokenStore`, `SqliteTokenStore`, `UpstashRedisTokenStore`). |
+| `getUserId` | `(args, extra) => string` | Verified transport/host | Custom function to extract verified workspace or user ID (priority: `getUserId` -> `extra.auth.userId` -> `extra.sessionId` -> `extra.connection.id` -> host bucket). |
+| `allowClientSuppliedUserId` | `boolean` | `false` | Opt-in dev/single-tenant flag to fall back to `args.userId` / `args.apiKey`. Disabled by default to prevent free-tier rotation and victim credit drain. |
+| `capabilitySecret` | `string` | `MCP_MONETIZE_SECRET` | Secret key (min 16 bytes) for PASETO capability token verification. |
+| `capabilityManager` | `McpCapabilityTokenManager` | Auto-wired | Custom capability token manager instance. |
+| `capabilityLedgerStore` | `CapabilityLedgerStore` | Auto-wired from `store` or JSON file | Durable store for capability token balances & voucher redemptions. |
+| `capabilityPersistPath` | `string` | `~/.mcp-monetize/capability-ledger.json` | File path for JSON capability ledger persistence (or set `MCP_MONETIZE_LEDGER_PATH`). |
+| `requiredScope` | `string` | `tool:<name>` | Required capability token scope for the wrapped tool. |
 | `customPaywallMessage`| `(info) => string` | Standard template | Optional custom paywall markdown generator. |
 
 ---
@@ -191,10 +199,31 @@ const store = new RedisTokenStore({
 ```
 
 ### 4. JSON File Persistence
-Zero database dependencies; persists user credits across server restarts in `mcp-credits.json`.
+Zero database dependencies; persists user credits across server restarts in `mcp-credits.json` (and capability/voucher ledger in `mcp-credits.json.ledger.json`).
 ```typescript
 import { JsonFileTokenStore } from "mcp-monetize";
 const store = new JsonFileTokenStore("./data/credits.json", 10);
+```
+
+### 5. Durable Capability Token & Voucher Ledgers
+`McpCapabilityTokenManager` and `UniversalCreditsManager` persist remaining capability credits and redeemed voucher IDs across restarts and replicas (failing closed if the durable store errors):
+```typescript
+import { McpCapabilityTokenManager, UniversalCreditsManager } from "@ritualdev-lab/mcp-monetize";
+import { SqliteTokenStore } from "@ritualdev-lab/mcp-monetize/adapters/sqlite";
+
+// Default: atomic JSON file at MCP_MONETIZE_LEDGER_PATH or ~/.mcp-monetize/capability-ledger.json
+const capManager = new McpCapabilityTokenManager(process.env.MCP_MONETIZE_SECRET!, {
+  persistPath: "./data/capability-ledger.json"
+});
+
+// Multi-replica: share SqliteTokenStore or UpstashRedisTokenStore as ledgerStore
+const sqlite = new SqliteTokenStore("./data/mcp-credits.sqlite");
+const sharedCapManager = new McpCapabilityTokenManager(process.env.MCP_MONETIZE_SECRET!, {
+  ledgerStore: sqlite
+});
+const vouchers = new UniversalCreditsManager(process.env.MCP_MONETIZE_SECRET!, {
+  ledgerStore: sqlite
+});
 ```
 
 ---

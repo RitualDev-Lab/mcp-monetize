@@ -27,18 +27,18 @@ describe("Production MCP Monetize Starter Kit Suite", () => {
     const server = createMonetizedMcpServer({ freeTierCalls: 2 });
     const userId = "test_user_quota";
 
-    // Call 1 (Free)
-    const res1 = await server.dispatchToolCall("financial_report", { ticker: "AAPL", userId });
+    // Call 1 (Free) - authenticated via transport/session extra.auth.userId
+    const res1 = await server.dispatchToolCall("financial_report", { ticker: "AAPL" }, { auth: { userId } });
     assert.ok(res1.content[0].text.includes("[PRO REPORT]"));
     assert.strictEqual(res1.isError, undefined);
 
     // Call 2 (Free)
-    const res2 = await server.dispatchToolCall("financial_report", { ticker: "MSFT", userId });
+    const res2 = await server.dispatchToolCall("financial_report", { ticker: "MSFT" }, { auth: { userId } });
     assert.ok(res2.content[0].text.includes("[PRO REPORT]"));
 
     // Call 3 (Quota Exhausted -> Paywall)
-    const res3 = await server.dispatchToolCall("financial_report", { ticker: "GOOGL", userId });
-    assert.ok(res3.content[0].text.includes("Free Quota Exhausted") || res3.content[0].text.includes("Payment"));
+    const res3 = await server.dispatchToolCall("financial_report", { ticker: "GOOGL" }, { auth: { userId } });
+    assert.ok(res3.content[0].text.includes("Usage Limit Reached") || res3.content[0].text.includes("Payment"));
     assert.ok(res3.content[0].text.includes("checkout.dodopayments.com"));
   });
 
@@ -53,8 +53,8 @@ describe("Production MCP Monetize Starter Kit Suite", () => {
     });
 
     // Exhaust free tier
-    await server.dispatchToolCall("financial_report", { ticker: "NVDA", userId });
-    const blockedRes = await server.dispatchToolCall("financial_report", { ticker: "NVDA", userId });
+    await server.dispatchToolCall("financial_report", { ticker: "NVDA" }, { auth: { userId } });
+    const blockedRes = await server.dispatchToolCall("financial_report", { ticker: "NVDA" }, { auth: { userId } });
     assert.ok(blockedRes.content[0].text.includes("checkout.dodopayments.com"));
 
     // Webhook event
@@ -76,7 +76,32 @@ describe("Production MCP Monetize Starter Kit Suite", () => {
     assert.strictEqual(fulfillment.creditsAdded, 50);
 
     // Resume execution
-    const allowedRes = await server.dispatchToolCall("financial_report", { ticker: "NVDA", userId });
+    const allowedRes = await server.dispatchToolCall("financial_report", { ticker: "NVDA" }, { auth: { userId } });
     assert.ok(allowedRes.content[0].text.includes("[PRO REPORT]"));
+  });
+
+  test("Ignores raw client-supplied args.userId rotation and enforces capability token ledger", async () => {
+    const server = createMonetizedMcpServer({ freeTierCalls: 1 });
+
+    const r1 = await server.dispatchToolCall("financial_report", { ticker: "AAPL", userId: "attacker_1" });
+    assert.strictEqual(r1.isError, undefined);
+
+    const r2 = await server.dispatchToolCall("financial_report", { ticker: "MSFT", userId: "attacker_2" });
+    assert.strictEqual(r2.isError, true);
+    assert.ok(r2.content[0].text.includes("Usage Limit Reached"));
+
+    // Valid capability token still works and decrements in SQLite ledger
+    const token = server.capabilityManager.issueToken({
+      subject: "verified_cap_user",
+      scopes: ["tool:financial_report"],
+      creditsRemaining: 1,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const cap1 = await server.dispatchToolCall("financial_report", { ticker: "NVDA", capabilityToken: token });
+    assert.strictEqual(cap1.isError, undefined);
+
+    const cap2 = await server.dispatchToolCall("financial_report", { ticker: "NVDA", capabilityToken: token });
+    assert.strictEqual(cap2.isError, true);
+    assert.ok(cap2.content[0].text.includes("Insufficient capability token balance"));
   });
 });

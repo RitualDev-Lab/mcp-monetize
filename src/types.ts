@@ -15,6 +15,23 @@ export interface TokenStore {
   decrementCredit(userId: string): Promise<boolean> | boolean;
 }
 
+export interface CapabilitySpendResult {
+  allowed: boolean;
+  remaining: number;
+}
+
+export interface CapabilityLedgerStore {
+  getTokenBalance(tokenId: string): Promise<number | undefined> | number | undefined;
+  setTokenBalance(tokenId: string, remaining: number): Promise<void> | void;
+  spendTokenCredits(
+    tokenId: string,
+    initialCredits: number,
+    amount: number
+  ): Promise<CapabilitySpendResult> | CapabilitySpendResult;
+  isVoucherRedeemed(voucherId: string): Promise<boolean> | boolean;
+  redeemVoucher(voucherId: string): Promise<boolean> | boolean;
+}
+
 export interface McpMonetizeOptions {
   /** Payment gateway provider (defaults to 'dodo') */
   provider?: PaymentProvider;
@@ -34,9 +51,13 @@ export interface McpMonetizeOptions {
   capabilitySecret?: string;
   /** Custom capability token manager instance */
   capabilityManager?: any;
+  /** Durable ledger store for capability token balances and redeemed vouchers */
+  capabilityLedgerStore?: CapabilityLedgerStore;
+  /** File path for JSON capability ledger persistence (when capabilityLedgerStore is not set) */
+  capabilityPersistPath?: string;
   /** Required capability scope for this specific tool (e.g. 'tool:search') */
   requiredScope?: string;
-  /** Whether to allow client-supplied userId in tool arguments (defaults to true for dev/single-tenant) */
+  /** Whether to allow client-supplied userId/apiKey in tool arguments (defaults to false; opt-in only for dev/single-tenant) */
   allowClientSuppliedUserId?: boolean;
 }
 

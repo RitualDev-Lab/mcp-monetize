@@ -1,11 +1,18 @@
 import assert from "node:assert";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import {
   EdgeBillingClearinghouse,
+  SqliteTokenStore,
   UniversalCreditsManager,
   UNIVERSAL_CREDIT_PACKS,
   withUniversalMcpMonetize,
 } from "../src/index.js";
+
+const tmpLedger = (name: string) =>
+  path.join(fs.mkdtempSync(path.join(os.tmpdir(), "mcpmon-uc-")), name);
 
 test("EdgeBillingClearinghouse - Debits credits atomically with 3.5% clearinghouse platform fee in <15ms", async () => {
   const clearinghouse = new EdgeBillingClearinghouse();
@@ -42,7 +49,9 @@ test("EdgeBillingClearinghouse - Debits credits atomically with 3.5% clearinghou
 });
 
 test("UniversalCreditsManager - Mints and verifies tamper-proof credit vouchers with replay protection", () => {
-  const manager = new UniversalCreditsManager("enterprise_test_signing_secret_32bytes_min");
+  const manager = new UniversalCreditsManager("enterprise_test_signing_secret_32bytes_min", {
+    persistPath: tmpLedger("vouchers.json"),
+  });
   const userId = "usr_dev_bob";
 
   const voucher = manager.mintVoucher(userId, "PRO_PACK");
@@ -61,6 +70,38 @@ test("UniversalCreditsManager - Mints and verifies tamper-proof credit vouchers 
   assert.strictEqual(manager.isRedeemed(voucher.voucherId), true);
   assert.strictEqual(manager.redeemVoucher(voucher), false, "Replayed voucher must be rejected");
   assert.strictEqual(manager.verifyVoucher(voucher), false, "Already redeemed voucher must be rejected");
+});
+
+test("security: UniversalCreditsManager blocks voucher replay across restarts (JSON file & SQLite) and fails closed on corruption", () => {
+  const secret = "enterprise_test_signing_secret_32bytes_min";
+  const ledgerFile = tmpLedger("restart-vouchers.json");
+
+  const m1 = new UniversalCreditsManager(secret, { persistPath: ledgerFile });
+  const voucher = m1.mintVoucher("usr_restart", "STARTER_PACK");
+  assert.strictEqual(m1.redeemVoucher(voucher), true);
+
+  // Simulate server restart: fresh manager pointing to same JSON ledger
+  const m2 = new UniversalCreditsManager(secret, { persistPath: ledgerFile });
+  assert.strictEqual(m2.isRedeemed(voucher.voucherId), true);
+  assert.strictEqual(m2.verifyVoucher(voucher), false, "Redeemed voucher must stay invalid after restart");
+  assert.strictEqual(m2.redeemVoucher(voucher), false, "Redeemed voucher must not be redeemable after restart");
+
+  // SQLite persistence across restarts
+  const dbPath = tmpLedger("vouchers.sqlite");
+  const sqlM1 = new UniversalCreditsManager(secret, { ledgerStore: new SqliteTokenStore(dbPath, 0) });
+  const sqlVoucher = sqlM1.mintVoucher("usr_sql", "ENTERPRISE_PACK");
+  assert.strictEqual(sqlM1.redeemVoucher(sqlVoucher), true);
+
+  const sqlM2 = new UniversalCreditsManager(secret, { ledgerStore: new SqliteTokenStore(dbPath, 0) });
+  assert.strictEqual(sqlM2.isRedeemed(sqlVoucher.voucherId), true);
+  assert.strictEqual(sqlM2.redeemVoucher(sqlVoucher), false);
+
+  // Corrupted ledger fails closed
+  fs.writeFileSync(ledgerFile, "corrupted_not_json", "utf8");
+  const mCorrupt = new UniversalCreditsManager(secret, { persistPath: ledgerFile });
+  assert.strictEqual(mCorrupt.verifyVoucher(voucher), false);
+  assert.strictEqual(mCorrupt.redeemVoucher(voucher), false);
+  assert.strictEqual(mCorrupt.isRedeemed(voucher.voucherId), true);
 });
 
 test("withUniversalMcpMonetize - 3-Line Developer SDK enfores paywall and debits credits", async () => {

@@ -1,4 +1,10 @@
 import crypto from "node:crypto";
+import type { CapabilityLedgerStore } from "./types.js";
+import {
+  JsonFileCapabilityLedgerStore,
+  MemoryCapabilityLedgerStore,
+  resolveDefaultLedgerPath,
+} from "./store.js";
 
 export interface UniversalCreditPack {
   id: "STARTER_PACK" | "PRO_PACK" | "ENTERPRISE_PACK";
@@ -42,15 +48,28 @@ export interface SignedCreditVoucher {
   signature: string;
 }
 
+export interface UniversalCreditsManagerOptions {
+  /** Durable ledger store for redeemed voucher replay protection */
+  ledgerStore?: CapabilityLedgerStore;
+  /** Path to JSON ledger file when ledgerStore is not explicitly provided */
+  persistPath?: string;
+  /** Opt into process-local in-memory ledger (for ephemeral demos/tests only) */
+  inMemory?: boolean;
+}
+
+function isPromiseLike<T>(val: unknown): val is Promise<T> {
+  return typeof val === "object" && val !== null && typeof (val as Promise<T>).then === "function";
+}
+
 /**
  * Universal Pre-Paid MCP Credits Voucher Manager.
- * Features constant-time HMAC verification, replay defense, and zero hardcoded fallback secrets.
+ * Features constant-time HMAC verification, durable replay defense, and zero hardcoded fallback secrets.
  */
 export class UniversalCreditsManager {
   private signingSecret: string;
-  private redeemedVouchers: Set<string> = new Set();
+  private ledgerStore: CapabilityLedgerStore;
 
-  constructor(signingSecret?: string) {
+  constructor(signingSecret?: string, options?: UniversalCreditsManagerOptions) {
     const secret = signingSecret || process.env.MCP_MONETIZE_SECRET;
     if (!secret || secret.length < 16) {
       throw new Error(
@@ -58,6 +77,20 @@ export class UniversalCreditsManager {
       );
     }
     this.signingSecret = secret;
+
+    if (options?.ledgerStore) {
+      this.ledgerStore = options.ledgerStore;
+    } else if (options?.inMemory) {
+      this.ledgerStore = new MemoryCapabilityLedgerStore();
+    } else if (options?.persistPath) {
+      this.ledgerStore = new JsonFileCapabilityLedgerStore(options.persistPath);
+    } else {
+      this.ledgerStore = new JsonFileCapabilityLedgerStore(resolveDefaultLedgerPath());
+    }
+  }
+
+  public getLedgerStore(): CapabilityLedgerStore {
+    return this.ledgerStore;
   }
 
   public mintVoucher(userId: string, packId: "STARTER_PACK" | "PRO_PACK" | "ENTERPRISE_PACK"): SignedCreditVoucher {
@@ -82,21 +115,12 @@ export class UniversalCreditsManager {
     };
   }
 
-  /**
-   * Cryptographically verifies a credit voucher.
-   * Performs constant-time comparison, bounds checking, and replay verification.
-   */
-  public verifyVoucher(voucher: SignedCreditVoucher, options?: { autoRedeem?: boolean }): boolean {
+  private verifyVoucherSignatureAndExpiry(voucher: SignedCreditVoucher): boolean {
     if (!voucher || !voucher.voucherId || !voucher.signature) {
       return false;
     }
 
-    // Replay check
-    if (this.redeemedVouchers.has(voucher.voucherId)) {
-      return false;
-    }
-
-    if (Date.now() > voucher.expiresAt) {
+    if (!Number.isFinite(voucher.expiresAt) || Date.now() > voucher.expiresAt) {
       return false;
     }
 
@@ -111,22 +135,94 @@ export class UniversalCreditsManager {
       return false;
     }
 
-    if (options?.autoRedeem) {
-      this.redeemedVouchers.add(voucher.voucherId);
-    }
-
     return true;
   }
 
   /**
+   * Cryptographically verifies a credit voucher.
+   * Performs constant-time comparison, bounds checking, and durable replay verification.
+   * Fails closed if the ledger store errors or is async-only.
+   */
+  public verifyVoucher(voucher: SignedCreditVoucher, options?: { autoRedeem?: boolean }): boolean {
+    if (!this.verifyVoucherSignatureAndExpiry(voucher)) {
+      return false;
+    }
+
+    try {
+      if (options?.autoRedeem) {
+        const redeemed = this.ledgerStore.redeemVoucher(voucher.voucherId);
+        if (isPromiseLike(redeemed)) {
+          (redeemed as Promise<unknown>).catch(() => {});
+          return false;
+        }
+        return Boolean(redeemed);
+      }
+
+      const alreadyRedeemed = this.ledgerStore.isVoucherRedeemed(voucher.voucherId);
+      if (isPromiseLike(alreadyRedeemed)) {
+        (alreadyRedeemed as Promise<unknown>).catch(() => {});
+        return false;
+      }
+      return !alreadyRedeemed;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Async variant of verifyVoucher supporting both sync and async (e.g. Redis) ledger stores.
+   */
+  public async verifyVoucherAsync(
+    voucher: SignedCreditVoucher,
+    options?: { autoRedeem?: boolean }
+  ): Promise<boolean> {
+    if (!this.verifyVoucherSignatureAndExpiry(voucher)) {
+      return false;
+    }
+
+    try {
+      if (options?.autoRedeem) {
+        const redeemed = await Promise.resolve(this.ledgerStore.redeemVoucher(voucher.voucherId));
+        return Boolean(redeemed);
+      }
+
+      const alreadyRedeemed = await Promise.resolve(this.ledgerStore.isVoucherRedeemed(voucher.voucherId));
+      return !alreadyRedeemed;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Atomically verifies and redeems a credit voucher.
-   * Prevents repeated redemptions of the same voucher.
+   * Prevents repeated redemptions of the same voucher across restarts.
    */
   public redeemVoucher(voucher: SignedCreditVoucher): boolean {
     return this.verifyVoucher(voucher, { autoRedeem: true });
   }
 
+  public async redeemVoucherAsync(voucher: SignedCreditVoucher): Promise<boolean> {
+    return this.verifyVoucherAsync(voucher, { autoRedeem: true });
+  }
+
   public isRedeemed(voucherId: string): boolean {
-    return this.redeemedVouchers.has(voucherId);
+    try {
+      const res = this.ledgerStore.isVoucherRedeemed(voucherId);
+      if (isPromiseLike(res)) {
+        (res as Promise<unknown>).catch(() => {});
+        return true; // Fail closed
+      }
+      return Boolean(res);
+    } catch {
+      return true; // Fail closed
+    }
+  }
+
+  public async isRedeemedAsync(voucherId: string): Promise<boolean> {
+    try {
+      return Boolean(await Promise.resolve(this.ledgerStore.isVoucherRedeemed(voucherId)));
+    } catch {
+      return true; // Fail closed
+    }
   }
 }

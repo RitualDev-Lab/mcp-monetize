@@ -9,12 +9,12 @@
  * - Persistent SQLite storage (starter_credits.db)
  */
 
+import * as crypto from "node:crypto";
 import * as readline from "node:readline";
 import { withMcpMonetization } from "../../src/middleware.js";
 import { SqliteTokenStore } from "../../src/adapters/sqlite.js";
-import { MemoryTokenStore } from "../../src/store.js";
 import { McpCapabilityTokenManager } from "../../src/capability.js";
-import type { TokenStore, McpToolCallResult } from "../../src/types.js";
+import type { McpToolCallResult } from "../../src/types.js";
 
 // 1. Token-Bucket Rate Limiter Configuration
 export class TokenBucketRateLimiter {
@@ -72,10 +72,29 @@ export function createMonetizedMcpServer(customConfig?: StarterKitConfig) {
       "fedcba9876543210fedcba9876543210fedcba9876543210"
   };
 
-  // Persistent SQLite Token Store
-  const store: TokenStore = new SqliteTokenStore(config.dbPath, config.freeTierCalls);
+  // Persistent SQLite Token Store (shared for both user credits and capability ledger)
+  const store = new SqliteTokenStore(config.dbPath, config.freeTierCalls);
   const rateLimiter = new TokenBucketRateLimiter(10, 2); // 10 burst, 2 tokens/sec
-  const capabilityManager = new McpCapabilityTokenManager(config.capabilitySecret);
+  const capabilityManager = new McpCapabilityTokenManager(config.capabilitySecret, {
+    ledgerStore: store,
+  });
+
+  // Derive identity strictly from verified capability/transport/session context (never raw args.userId)
+  const resolveVerifiedUserId = (_args: Record<string, any>, extra?: Record<string, any>): string => {
+    if (typeof extra?.authenticatedUser === "string" && extra.authenticatedUser.length > 0) {
+      return extra.authenticatedUser;
+    }
+    if (typeof extra?.auth?.userId === "string" && extra.auth.userId.length > 0) {
+      return extra.auth.userId;
+    }
+    if (typeof extra?.sessionId === "string" && extra.sessionId.length > 0) {
+      return extra.sessionId;
+    }
+    if (typeof extra?.connection?.id === "string" && extra.connection.id.length > 0) {
+      return extra.connection.id;
+    }
+    return "";
+  };
 
   // Raw Tools Implementations
   const rawFinancialReport = async (args: { ticker: string; horizonMonths?: number }) => {
@@ -110,8 +129,8 @@ export function createMonetizedMcpServer(customConfig?: StarterKitConfig) {
   // Wrap with MCP Monetization & Rate Limiting
   const monetizedFinancialReport = withMcpMonetization(
     async (args: any, extra: any) => {
-      const userId = args.userId || "anonymous";
-      const rl = rateLimiter.consume(userId, 2);
+      const rateLimitKey = resolveVerifiedUserId(args, extra) || "local_host";
+      const rl = rateLimiter.consume(rateLimitKey, 2);
       if (!rl.allowed) {
         return {
           content: [
@@ -131,14 +150,16 @@ export function createMonetizedMcpServer(customConfig?: StarterKitConfig) {
       priceLabel: config.priceLabel,
       freeTierCalls: config.freeTierCalls,
       store,
-      capabilityManager
+      capabilityManager,
+      getUserId: resolveVerifiedUserId,
+      allowClientSuppliedUserId: false
     }
   );
 
   const monetizedSemanticSearch = withMcpMonetization(
     async (args: any, extra: any) => {
-      const userId = args.userId || "anonymous";
-      const rl = rateLimiter.consume(userId, 1);
+      const rateLimitKey = resolveVerifiedUserId(args, extra) || "local_host";
+      const rl = rateLimiter.consume(rateLimitKey, 1);
       if (!rl.allowed) {
         return {
           content: [
@@ -158,20 +179,23 @@ export function createMonetizedMcpServer(customConfig?: StarterKitConfig) {
       priceLabel: config.priceLabel,
       freeTierCalls: config.freeTierCalls,
       store,
-      capabilityManager
+      capabilityManager,
+      getUserId: resolveVerifiedUserId,
+      allowClientSuppliedUserId: false
     }
   );
 
   // Dispatcher for incoming JSON-RPC or direct execution
   const dispatchToolCall = async (
     name: string,
-    args: Record<string, any>
+    args: Record<string, any>,
+    extra?: { auth?: { userId?: string }; sessionId?: string; connection?: { id?: string } }
   ): Promise<McpToolCallResult> => {
     switch (name) {
       case "financial_report":
-        return monetizedFinancialReport(args, { name: "financial_report" });
+        return monetizedFinancialReport(args, { ...extra, name: "financial_report" });
       case "semantic_search":
-        return monetizedSemanticSearch(args, { name: "semantic_search" });
+        return monetizedSemanticSearch(args, { ...extra, name: "semantic_search" });
       case "ping":
         return {
           content: [{ type: "text" as const, text: "pong (free unmetered utility)" }]
@@ -193,7 +217,6 @@ export function createMonetizedMcpServer(customConfig?: StarterKitConfig) {
         properties: {
           ticker: { type: "string", description: "Stock or organization ticker" },
           horizonMonths: { type: "number", description: "Projection horizon in months" },
-          userId: { type: "string", description: "User identifier or billing subject" },
           capabilityToken: { type: "string", description: "Optional PASETO capability token" }
         },
         required: ["ticker"]
@@ -207,7 +230,7 @@ export function createMonetizedMcpServer(customConfig?: StarterKitConfig) {
         properties: {
           query: { type: "string", description: "Search query" },
           limit: { type: "number", description: "Max results" },
-          userId: { type: "string", description: "User identifier or billing subject" }
+          capabilityToken: { type: "string", description: "Optional PASETO capability token" }
         },
         required: ["query"]
       }
@@ -232,6 +255,8 @@ export function createMonetizedMcpServer(customConfig?: StarterKitConfig) {
 // 2. Interactive JSON-RPC Stdio Server Entrypoint
 export function startStdioServer() {
   const server = createMonetizedMcpServer();
+  const hostUser = process.env.USER || process.env.USERNAME || "local_stdio";
+  const stdioSessionId = `stdio_${crypto.createHash("sha256").update(hostUser).digest("hex").slice(0, 16)}`;
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
@@ -264,7 +289,9 @@ export function startStdioServer() {
         sendResponse(id, { tools: server.getToolsManifest() });
       } else if (method === "tools/call") {
         const { name, arguments: toolArgs } = params || {};
-        const result = await server.dispatchToolCall(name, toolArgs || {});
+        const result = await server.dispatchToolCall(name, toolArgs || {}, {
+          sessionId: stdioSessionId
+        });
         sendResponse(id, result);
       } else {
         sendResponse(id, null, { code: -32601, message: `Method "${method}" not implemented.` });
